@@ -136,6 +136,12 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
 .bar-track i{display:block;height:100%;width:0;background:var(--s4);transition:width 80ms linear}
 .warnbox{margin-top:16px;padding:14px 18px;border-radius:12px;background:var(--warn-bg);border:3px solid var(--warn-line);font-weight:600}
 .warnbox p:last-child{margin-bottom:0}
+.fixlist{margin:10px 0 0;padding-left:1.4em;font-weight:400}
+.fixlist li{margin:0 0 6px}
+.teacher-help{margin-top:10px;font-weight:400}
+.teacher-help summary{min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer}
+.teacher-help summary:focus-visible{outline:4px solid var(--ink);outline-offset:3px}
+.testtag{margin-left:8px;padding:2px 10px;border-radius:999px;background:#ffb020;color:var(--ink);font-size:13px;font-weight:800;vertical-align:4px}
 
 /* Review screen */
 #review{display:block;width:100%;max-height:60vh;background:var(--stage);border-radius:12px}
@@ -151,7 +157,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
 
 <header class="bar">
   <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="#0f1722"/><circle cx="20" cy="20" r="11" fill="none" stroke="#fff" stroke-width="3"/><circle cx="20" cy="20" r="6" fill="#ff4d4d"/></svg>
-  <div><span class="school">Angels Bud International School</span><strong>Recorder</strong></div>
+  <div><span class="school">Angels Bud International School</span><strong>Recorder<span class="testtag" id="testTag" hidden>TEST</span></strong></div>
   <button type="button" class="install" id="installBtn" hidden>Install app</button>
 </header>
 
@@ -263,10 +269,30 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
       </div>
       <p class="stage-help" id="stageHelp" hidden></p>
       <div class="meter" id="meterWrap" hidden>
-        <p>Sound check: the green bar moves when you talk.</p>
+        <p id="meterLabel">Sound check: the green bar moves when you talk.</p>
         <div class="bar-track"><i id="meterFill"></i></div>
       </div>
-      <div class="warnbox" id="warnBox" hidden><p id="warnText"></p></div>
+      <div class="warnbox" id="warnBox" hidden>
+        <p id="warnText"></p>
+        <!-- Shown only when the microphone is busy. Short steps a student can do alone, then one for the teacher. -->
+        <div id="fixBox" hidden>
+          <p><strong>How to fix it:</strong></p>
+          <ol class="fixlist">
+            <li>Close other apps that use the microphone: Zoom, Teams, WhatsApp, Discord, the Camera app, or another browser.</li>
+            <li>Join your call in this same Chrome (or Edge) window. Do not use a different browser for the call.</li>
+            <li>Press "Choose again".</li>
+          </ol>
+          <details class="teacher-help">
+            <summary>Still not working? Teacher help</summary>
+            <ol class="fixlist">
+              <li>On the laptop, open Settings, then System, then Sound, then "More sound settings".</li>
+              <li>Open the Recording tab. Double-click the microphone, then open the Advanced tab.</li>
+              <li>Untick "Allow applications to take exclusive control of this device". Press OK.</li>
+              <li>Close the browser fully, open it again, and try once more.</li>
+            </ol>
+          </details>
+        </div>
+      </div>
       <div class="actions">
         <button type="button" class="btn ghost" id="cancelBtn" hidden>Cancel</button>
         <button type="button" class="btn ghost pause" id="pauseBtn" hidden>Pause</button>
@@ -307,11 +333,27 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
 </main>
 
 <script>
+/* ================= CHANGE LOG =================
+   3.3 (15 Dec 2026, prepared by Hafifi-115 KJG, Angels Bud Academy)
+     - "Video call" and "My screen" no longer stop when the microphone is busy.
+       The recorder first tries the microphone again in gentler ways (wait and retry,
+       the laptop's default microphone, then no sound cleaning). If it is still busy,
+       the student can press "Record anyway": the call screen and call sound are still
+       recorded, with a clear warning that their own voice may be missing.
+     - Simple fix steps for students (and a Teacher help part) show when the microphone is busy.
+     - "Just me" still needs the camera and microphone, but tries again first and gives better help.
+     - Small fix: if Stop fails inside the browser, the recording is still turned into a video.
+     - Test link support: on the /test/ link the page shows TEST, keeps its crash-recovery
+       copy apart from the real recorder, and ?busymic pretends the microphone is busy.
+   3.2  Earlier version (parts for long meetings, crash recovery, face window, voice cue).
+   ============================================== */
 (() => {
   'use strict';
 
   /* ================= SETTINGS (safe to change) ================= */
-  const VERSION = '3.2';
+  const VERSION = '3.3';
+  // How long to wait before asking for a busy microphone a second time (in milliseconds).
+  const MIC_RETRY_WAIT_MS = 800;
   // A long recording is cut into parts, and each part is saved by itself. This keeps the laptop's memory small
   // and means a crash can only lose the part being recorded. Small file = longer parts, because the file is smaller.
   const PART_MINUTES = { low: 60, normal: 30, high: 15 };
@@ -334,6 +376,16 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
   const BTNS = ['cancelBtn', 'pauseBtn', 'resumeBtn', 'stopBtn', 'goBtn', 'chooseAgainBtn', 'backHomeBtn'];
   const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
   const MODE_LABEL = { me: 'Just me', call: 'Video call', screen: 'My screen' };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /* ================= TEST LINK ================= */
+  // The same file runs on the real link and on the /test/ link. On the test link:
+  //  - a TEST tag shows, so nobody mixes them up;
+  //  - crash-recovery copies are kept in a separate store, so a test never touches a real recording;
+  //  - adding ?busymic to the address pretends the microphone is busy, so the fix can be tried on any laptop.
+  const IS_TEST = /\/test\//.test(location.pathname);
+  const PRETEND_MIC_BUSY = IS_TEST && new URLSearchParams(location.search).has('busymic');
+  if (IS_TEST) $('testTag').hidden = false;
 
   /* ================= STATE ================= */
   let student = { name: '', grade: '' };
@@ -349,6 +401,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
   let partNo = 1, partStartSec = 0, partLimitSec = 1800, recOpts = {}, savedParts = [], announceId = 0, startedAt = 0, pausedAt = 0, pausedTotal = 0, startDate = new Date(), timerId = 0, countdownId = 0;
   let blobUrl = '', fileName = '', saved = false, pendingLeave = null, stopReason = '';
   let tabAudioShared = false, faceActive = false, faceError = '', surface = '';
+  let micProblem = '';         // '' = microphone is fine; otherwise busy | blocked | missing | other
   let sessionMeta = null;      // details about the recording kept in the laptop's storage, for crash recovery
   let recoverMeta = null, recoverParts = [];
   let installEvent = null;
@@ -360,7 +413,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
   /* ================= CRASH PROTECTION: THE LAPTOP'S SMALL DATABASE ================= */
   // While recording, every second of video is also kept in the browser's own storage.
   // If the browser closes by accident, the video can be recovered the next time the page opens.
-  const DB_NAME = 'angels-bud-recorder';
+  const DB_NAME = IS_TEST ? 'angels-bud-recorder-test' : 'angels-bud-recorder';
   let dbPromise = null;
   function openDb() {
     if (dbPromise) return dbPromise;
@@ -546,6 +599,10 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
   // getUserMedia, but if the chosen camera or microphone was unplugged, use the default one instead.
   async function gum(constraints) {
     try {
+      if (PRETEND_MIC_BUSY && constraints.audio) {
+        // Test link only: act exactly like Windows does when another app holds the microphone.
+        throw new DOMException('Could not start audio source (pretend, test link)', 'NotReadableError');
+      }
       return await md.getUserMedia(constraints);
     } catch (err) {
       if (err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
@@ -562,6 +619,65 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
       }
       throw err;
     }
+  }
+
+  /* ---------- A busy camera or microphone: try again gently ---------- */
+  // Windows says "NotReadableError" (older Chrome: "TrackStartError") or "AbortError" when
+  // another app or browser is holding the device. That is often only for a moment, or only
+  // for the exact settings we asked for. So before giving up we try, in this order:
+  //   1. exactly what was asked
+  //   2. the same again after a short wait
+  //   3. the laptop's default camera / microphone (no chosen device)
+  //   4. the default microphone with the sound cleaning switched off
+  // Any other kind of problem (for example "blocked") is not helped by trying again, so it stops at once.
+  const isBusyError = (err) => !!err && ['NotReadableError', 'TrackStartError', 'AbortError'].includes(err.name);
+  function withoutDeviceIds(c) {
+    const c2 = JSON.parse(JSON.stringify(c));
+    ['video', 'audio'].forEach((k) => { if (c2[k] && typeof c2[k] === 'object') delete c2[k].deviceId; });
+    return c2;
+  }
+  function withPlainSound(c) {
+    const c2 = JSON.parse(JSON.stringify(c));
+    if (c2.audio) c2.audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    return c2;
+  }
+  async function gumGentle(constraints) {
+    const tries = [
+      constraints,
+      constraints,
+      withoutDeviceIds(constraints),
+      withPlainSound(withoutDeviceIds(constraints))
+    ];
+    let lastErr = null;
+    for (let i = 0; i < tries.length; i++) {
+      if (i === 1) await sleep(MIC_RETRY_WAIT_MS);
+      else if (i > 1) await sleep(300);
+      try {
+        return await gum(tries[i]);
+      } catch (err) {
+        lastErr = err;
+        if (!isBusyError(err)) throw err;     // only a busy device is worth another try
+        console.warn('Device busy, try ' + (i + 1) + ' of ' + tries.length + ':', err.name, err.message);
+      }
+    }
+    throw lastErr;
+  }
+  // Sort a microphone problem into one simple word, used for the warning on the next screen.
+  function micProblemKind(err) {
+    const n = err && err.name;
+    if (isBusyError(err)) return 'busy';
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'blocked';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'missing';
+    return 'other';
+  }
+  function micWarning(kind) {
+    const lost = mode === 'call'
+      ? 'The call screen and the call sound can still be recorded, but YOUR OWN VOICE will probably be missing.'
+      : 'Your screen can still be recorded, but YOUR VOICE will be missing.';
+    if (kind === 'busy') return 'Your microphone is busy. Another app or browser is using it. ' + lost;
+    if (kind === 'blocked') return 'The microphone is blocked. ' + lost + ' To fix it, click the lock icon next to the web address, allow the microphone, then press "Choose again".';
+    if (kind === 'missing') return 'No microphone was found. ' + lost + ' Plug in a headset or microphone, then press "Choose again".';
+    return 'The microphone could not be turned on. ' + lost + ' Press "Choose again" to try once more, or tell your teacher.';
   }
 
   /* ---------- Press Start ---------- */
@@ -601,6 +717,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
     $('countdown').hidden = true;
     $('meterWrap').hidden = true;
     $('warnBox').hidden = true;
+    $('fixBox').hidden = true;
     $('timer').textContent = '00:00';
     showBtns([]);
     setView('record');
@@ -623,6 +740,13 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
     let goPrimary = true;
     let needReady = false;
 
+    // The microphone did not open, but the shared screen did. Offer "Record anyway" instead of giving up.
+    if (micProblem) {
+      needReady = true;
+      goLabel = 'Record anyway';
+      goPrimary = false;
+      warns.push(micWarning(micProblem));
+    }
     if (mode === 'call' && !tabAudioShared) {
       needReady = true;
       goLabel = 'Record anyway';
@@ -647,6 +771,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
     $('recTitle').textContent = 'Almost ready';
     $('warnText').textContent = warns.join(' ');
     $('warnBox').hidden = warns.length === 0;
+    $('fixBox').hidden = micProblem !== 'busy';     // fix steps only for a busy microphone
     $('stageHelp').textContent = help;
     $('stageHelp').hidden = !help;
     $('goBtn').textContent = goLabel;
@@ -699,11 +824,12 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
   async function acquire() {
     releaseAll();
     let videoTracks, audioSources, micStream;
-    tabAudioShared = false; faceActive = false; faceError = ''; surface = '';
+    tabAudioShared = false; faceActive = false; faceError = ''; surface = ''; micProblem = '';
 
     if (mode === 'me') {
+      // "Just me" cannot work without the camera and microphone, so a problem here still stops (with help).
       phase = 'camera';
-      const cam = await gum({ video: camConstraints(), audio: micConstraints() });
+      const cam = await gumGentle({ video: camConstraints(), audio: micConstraints() });
       streams.push(cam);
       micStream = cam;
       videoTracks = cam.getVideoTracks();
@@ -713,18 +839,26 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
       phase = 'display';
       const display = await getDisplay();
       streams.push(display);
+      // Now the student's own voice. Before 3.3 a busy microphone threw the shared screen away.
+      // Now the screen is kept: if the microphone will not open, the next screen offers "Record anyway".
       phase = 'mic';
-      micStream = await gum({ audio: micConstraints(), video: false });
-      streams.push(micStream);
+      micStream = null;
+      try {
+        micStream = await gumGentle({ audio: micConstraints(), video: false });
+        streams.push(micStream);
+      } catch (err) {
+        micProblem = micProblemKind(err);
+        console.warn('Microphone not available, recording can go on without it:', err && err.name);
+      }
       videoTracks = display.getVideoTracks();
       tabAudioShared = display.getAudioTracks().length > 0;
       try { surface = videoTracks[0].getSettings().displaySurface || ''; } catch (e) { surface = ''; }
-      audioSources = [display, micStream];
+      audioSources = micStream ? [display, micStream] : [display];
       if (wantFace) {
         // The face window is a bonus. If the camera fails, the screen is still recorded.
         phase = 'camera';
         try {
-          faceStream = await gum({ video: camConstraints(), audio: false });
+          faceStream = await gumGentle({ video: camConstraints(), audio: false });
           streams.push(faceStream);
           faceActive = true;
         } catch (err) { faceError = describeError(err); }
@@ -741,7 +875,13 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
     });
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 512;
-    if (micStream.getAudioTracks().length) audioCtx.createMediaStreamSource(micStream).connect(analyser);
+    // The green bar listens to the microphone. With no microphone it listens to the call sound instead.
+    const meterSource = (micStream && micStream.getAudioTracks().length) ? micStream
+      : audioSources.find((s) => s.getAudioTracks().length) || null;
+    if (meterSource) audioCtx.createMediaStreamSource(meterSource).connect(analyser);
+    $('meterLabel').textContent = meterSource === micStream
+      ? 'Sound check: the green bar moves when you talk.'
+      : 'Sound check: the green bar moves when the call makes a sound. Your own voice is not being recorded.';
 
     recordStream = new MediaStream([...videoTracks, ...dest.stream.getAudioTracks()]);
     // If the student stops sharing (or unplugs the camera), we find out here.
@@ -765,7 +905,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
       $('stageNote').hidden = false;
       $('stageNote').textContent = 'Sharing is on. The picture is hidden here so it does not repeat itself.';
     }
-    $('meterWrap').hidden = false;
+    $('meterWrap').hidden = !meterSource;       // no sound at all: hide the bar (the warning explains why)
     startMeter();
     refreshDevices();                      // camera and microphone names are known now
   }
@@ -795,7 +935,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
       return 'The camera or microphone is blocked. Click the lock or camera icon next to the web address, choose Allow, then press Start again.';
     }
     if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No camera or microphone was found. Check that it is plugged in, then try again.';
-    if (n === 'NotReadableError' || n === 'AbortError') return 'Another app is using the camera or microphone. Close that app and try again.';
+    if (isBusyError(err)) return 'Another app is using the camera or microphone. Close other apps that use them (Zoom, Teams, WhatsApp, the Camera app or another browser), then press Start again. If it keeps happening, ask your teacher.';
     return 'Something went wrong (' + (n || 'unknown') + '). Please tell your teacher.';
   }
 
@@ -839,6 +979,7 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
     state = 'countdown';
     $('recTitle').textContent = 'Get ready';
     $('warnBox').hidden = true;
+    $('fixBox').hidden = true;
     $('stageHelp').hidden = true;
     showBtns(['cancelBtn']);
     let n = COUNTDOWN_FROM;
@@ -892,7 +1033,8 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
   function recordingNote() {
     if (mode === 'me') return '';
     const where = mode === 'call' ? 'call' : 'slides';
-    return 'Recording now. Go to your ' + where + '.' + (faceActive ? ' Your face is in the small window.' : '') + ' Come back here to press Stop.';
+    return 'Recording now. Go to your ' + where + '.' + (faceActive ? ' Your face is in the small window.' : '') +
+      (micProblem ? ' Your own voice is not being recorded.' : '') + ' Come back here to press Stop.';
   }
 
   // Make a recorder. Each recorder keeps its own pieces (rec._chunks), so a part can be handed over cleanly.
@@ -1066,7 +1208,8 @@ select:focus-visible{outline:4px solid var(--ink);outline-offset:2px}
     state = 'finishing';
     stopReason = reason || '';
     clearInterval(timerId); timerId = 0;
-    try { recorder.stop(); } catch (e) { finishRecording(); }
+    const rec = recorder;
+    try { rec.stop(); } catch (e) { finishRecording(rec); }   // 3.3: pass the recorder, so its pieces are not lost
   }
   $('stopBtn').addEventListener('click', () => stopRecording(''));
 
